@@ -86,9 +86,9 @@ jobs:
           fi
           echo "Packaged ASAR and unpacked directories: no tar module found"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            node scripts/write-update-metadata.mjs windows --check
+            node scripts/write-update-metadata.mjs verify windows
           else
-            node scripts/write-update-metadata.mjs linux --check
+            node scripts/write-update-metadata.mjs verify linux
           fi
       - run: npx playwright install chromium
       - if: runner.os == 'Linux'
