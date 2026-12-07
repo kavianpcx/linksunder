@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- Updated the runtime `minimatch` dependency to 11.0.11.
+- Verified in-app upgrades from 0.5.2 on Windows and Linux AppImage, including report and preference persistence. The Windows 0.5.1 upgrade was also verified.
+
 ## 0.5.2
 
 - Added a small top margin before the report history table for clearer separation from its filters.
