@@ -1,0 +1,113 @@
+name: Publish verified LinkSunder 0.5.3
+on:
+  push:
+    branches: ['publish/linksunder-v0.5.3']
+    paths: ['.github/workflows/publish-verified-v053.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: linksunder-v053-publication
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CANDIDATE: '7fa4cc47a0d3d43f448943ade44b0c273b0a91d6'
+      TESTED: 'cb85179dd6f3af1caf2bd068b2a1a675409d394c'
+      STABLE_RUN: '47924117181'
+      OLD_WINDOWS_RUN: '47925518531'
+      TAG: v0.5.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '7fa4cc47a0d3d43f448943ade44b0c273b0a91d6'
+          persist-credentials: false
+      - name: Require exact tested source and successful main CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(node -p 'require("./package.json").version')" = 0.5.3
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/git/commits/$TESTED" --jq .tree.sha)" = "$(git rev-parse HEAD^{tree})"
+          for run in "$STABLE_RUN" "$OLD_WINDOWS_RUN"; do
+            gh api "repos/$repo/actions/runs/$run" | jq -e '.status == "completed" and .conclusion == "success"'
+          done
+          gh api "repos/$repo/actions/runs/$STABLE_RUN" | jq -e '.head_sha == "e092a49d6dd60a4453a39cdcaecd4beddb5edbbc"'
+          for attempt in {1..30}; do
+            result=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&event=push" | jq -r --arg sha "$CANDIDATE" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main")] | first | if .status == "completed" then .conclusion else "pending" end')
+            case "$result" in
+              success) exit 0 ;;
+              pending) sleep 20 ;;
+              *) echo "Main CI concluded $result"; exit 1 ;;
+            esac
+          done
+          echo 'Timed out waiting for main CI'; exit 1
+      - name: Retrieve and hash the exact tested artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence pub
+          download() {
+            local id="$1" name="$2" expected="$3" zip="evidence/$2.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg name "$name" --arg digest "sha256:$expected" --argjson run "$STABLE_RUN" '.name == $name and .digest == $digest and .workflow_run.id == $run and (.expired | not)'
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            printf '%s  %s\n' "$expected" "$zip" | sha256sum --check
+            unzip -tq "$zip"
+            mkdir -p "evidence/$name"
+            unzip -q "$zip" -d "evidence/$name"
+          }
+          download 16107805338 LinkSunder-tested-windows-latest 48cc4e7e67696b5d8034b3c2245b4b39a5d6b12d277818610b6bda9ba493192f
+          download 16105224188 LinkSunder-tested-ubuntu-latest d433035e892c0abc97baf9de3d18af8c39b3cdfec5497b2d5489472ce42b6657
+          assets=(latest.yml latest-linux.yml LinkSunder-0.5.3-Linux-amd64.deb LinkSunder-0.5.3-Linux-x86_64.AppImage LinkSunder-0.5.3-Windows-x64.exe LinkSunder-0.5.3-Windows-x64.exe.blockmap LinkSunder-0.5.3-Windows-x64.zip)
+          for name in "${assets[@]}"; do
+            mapfile -t hits < <(find evidence -type f -name "$name")
+            test "${#hits[@]}" -eq 1
+            test -s "${hits[0]}"
+            cp -- "${hits[0]}" "pub/$name"
+          done
+          (cd pub && sha256sum "${assets[@]}" > SHA256SUMS.txt)
+      - name: Validate updater metadata without publish credentials
+        run: |
+          node scripts/write-update-metadata.mjs verify windows pub
+          node scripts/write-update-metadata.mjs verify linux pub
+          (cd pub && sha256sum --check SHA256SUMS.txt)
+      - name: Draft, verify and publish as the next stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v0.5.2
+          gh api "repos/$repo/git/matching-refs/tags/$TAG" | jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
+          gh api --paginate "repos/$repo/releases?per_page=100" | jq -es --arg tag "$TAG" 'add | all(.[]; .tag_name != $tag)'
+          cat > notes.md <<'NOTES'
+          LinkSunder 0.5.3 is a maintenance release for Windows and Linux. It updates the runtime minimatch dependency to 11.0.11.
+          
+          Tested Windows and Linux desktop packages, updater metadata, and upgrades from 0.5.2 in isolated fixtures. The 0.5.1 upgrade was also exercised. Setup EXE and AppImage users can use the built-in updater; the Windows ZIP and Debian package are manual downloads.
+          
+          Verify downloads against `SHA256SUMS.txt`.
+          NOTES
+          gh release create "$TAG" pub/* --repo "$repo" --target "$CANDIDATE" --draft --latest=false --title 'LinkSunder 0.5.3' --notes-file notes.md
+          gh release view "$TAG" --repo "$repo" --json databaseId,isDraft,isPrerelease,targetCommitish > draft.json
+          jq -e --arg sha "$CANDIDATE" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' draft.json
+          release_id=$(jq -er .databaseId draft.json)
+          gh api "repos/$repo/releases/$release_id/assets?per_page=100" > assets.json
+          jq -e 'length == 8' assets.json
+          for file in pub/*; do
+            name=$(basename "$file")
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+            jq -e --arg name "$name" --arg digest "$digest" 'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' assets.json
+          done
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v0.5.2
+          gh release edit "$TAG" --repo "$repo" --draft=false --latest
+          gh api "repos/$repo/releases/latest" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft | not) and (.prerelease | not) and (.assets | length == 8)'
+          test "$(gh api "repos/$repo/commits/$TAG" --jq .sha)" = "$CANDIDATE"
