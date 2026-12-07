@@ -1,0 +1,127 @@
+name: Build and verify LinkSunder stable upgrade (no publishing)
+on:
+  push:
+    branches: ['test/linksunder-053-stable-upgrade']
+    paths: ['.github/workflows/test-stable-rebuild.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Stable upgrade from v0.5.2 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = cb85179dd6f3af1caf2bd068b2a1a675409d394c
+        shell: bash
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - run: npx playwright install chromium
+      - name: Install Linux window manager with bounded apt steps
+        if: runner.os == 'Linux'
+        run: |
+          timeout 90s sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=1 update
+          timeout 90s sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=1 install --yes openbox
+      - run: npm run desktop:browser
+      - run: npm audit --omit=dev
+      - run: npm run desktop:dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Generate and verify the Windows installer manifest
+        if: runner.os == 'Windows'
+        run: |
+          node scripts/write-update-metadata.mjs windows
+          node scripts/write-update-metadata.mjs verify windows
+      - name: Generate and verify the Linux AppImage manifest
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/write-update-metadata.mjs linux
+          node scripts/write-update-metadata.mjs verify linux
+      - name: Verify the production graph and inspect the packaged application
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ls --omit=dev --all --json > "$RUNNER_TEMP/linksunder-production-dependencies.json"
+          node --input-type=commonjs - "$RUNNER_TEMP/linksunder-production-dependencies.json" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const graph = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const versions = new Set();
+          function visit(deps = {}) {
+            for (const [name, node] of Object.entries(deps)) {
+              assert.notEqual(name, 'tar', 'tar found in the production graph');
+              if (name === 'minimatch') versions.add(node.version);
+              visit(node.dependencies);
+            }
+          }
+          visit(graph.dependencies);
+          assert.deepEqual([...versions], ['11.0.11']);
+          console.log('Production graph verified: minimatch 11.0.11 only; tar absent');
+          NODE
+          if [[ "$RUNNER_OS" == Windows ]]; then root=release/win-unpacked; else root=release/linux-unpacked; fi
+          asar="$root/resources/app.asar"
+          test -f "$asar"
+          npx --no-install asar list "$asar" | tr '\\' '/' > "$RUNNER_TEMP/linksunder-asar-entries.txt"
+          if grep -Eq '(^|/)node_modules/tar(/|$)' "$RUNNER_TEMP/linksunder-asar-entries.txt" || find "$root" -type d -path '*/node_modules/tar' -print -quit | grep -q .; then
+            echo "Unexpected tar module in packaged runtime"; exit 1
+          fi
+          echo "Packaged ASAR and unpacked directories: no tar module found"
+      - name: Use latest stable and exact-path Windows relaunch diagnostics only in the fixture
+        shell: bash
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs');
+          const file = 'scripts/test-update-integration.mjs';
+          let source = fs.readFileSync(file, 'utf8');
+          const previous = "const oldVersion = '0.5.1';";
+          if (!source.includes(previous)) throw new Error('Unexpected baseline in the pinned source');
+          source = source.replace(previous, "const oldVersion = '0.5.2';");
+          const lines = source.split('\n');
+          const query = lines.findIndex(line => line.includes('Get-CimInstance -ClassName Win32_Process'));
+          const output = lines.findIndex(line => line.includes('Select-Object ProcessId, ExecutablePath, CommandLine'));
+          if (query < 0 || output < 0) throw new Error('Unexpected Windows diagnostic in the pinned source');
+          lines[query] = '    ' + JSON.stringify("$expected = Join-Path $install 'LinkSunder.exe'; $processes = @(Get-Process -Name LinkSunder -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $expected })") + ',';
+          lines[output] = '    ' + JSON.stringify("$processes | Select-Object @{n='ProcessId';e={$_.Id}}, @{n='ExecutablePath';e={$_.Path}} | ConvertTo-Json -Compress") + ',';
+          const stop = lines.findIndex(line => line.includes('Stop-Process -Id $item.ProcessId'));
+          if (stop < 0) throw new Error('Unexpected Windows cleanup in the pinned source');
+          lines[stop] = lines[stop].replace('$item.ProcessId', '$item.Id');
+          fs.writeFileSync(file, lines.join('\n'));
+          NODE
+      - name: Install and relaunch published v0.5.2 through localhost as v0.5.3 (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:update-integration
+      - name: Replace and relaunch published v0.5.2 AppImage through localhost as v0.5.3 (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum bash -c 'openbox --sm-disable & sleep 1; npm run test:update-integration'
+      - run: npm run test:desktop
+        if: runner.os == 'Windows'
+        env:
+          LINKSUNDER_PACKAGED_EXE: release/win-unpacked/LinkSunder.exe
+      - run: xvfb-run --auto-servernum bash -c 'openbox --sm-disable & sleep 1; npm run test:desktop'
+        if: runner.os == 'Linux'
+        env:
+          LINKSUNDER_PACKAGED_EXE: release/linux-unpacked/linksunder
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LinkSunder-tested-${{ matrix.os }}
+          path: |
+            release/*.exe
+            release/*.zip
+            release/*.deb
+            release/*.AppImage
+            release/*.blockmap
+            release/latest.yml
+            release/latest-linux.yml
+          if-no-files-found: error
+          retention-days: 7

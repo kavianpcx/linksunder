@@ -1,0 +1,115 @@
+name: Test LinkSunder 0.5.2 to 0.5.3 (no publishing)
+on:
+  push:
+    branches: ['test/linksunder-053-stable-upgrade']
+    paths: ['.github/workflows/test-stable-upgrade.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stable-upgrade:
+    name: Stable upgrade and package dependency inspection (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify the production-only dependency graph
+        shell: bash
+        run: |
+          npm ci
+          npm ls --omit=dev --all --json > "$RUNNER_TEMP/linksunder-production-dependencies.json"
+          node --input-type=commonjs - "$RUNNER_TEMP/linksunder-production-dependencies.json" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const graph = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const versions = new Set();
+          function visit(deps = {}) {
+            for (const [name, node] of Object.entries(deps)) {
+              assert.notEqual(name, 'tar', 'tar found in the production graph');
+              if (name === 'minimatch') versions.add(node.version);
+              visit(node.dependencies);
+            }
+          }
+          visit(graph.dependencies);
+          assert.deepEqual([...versions], ['11.0.11']);
+          console.log('Production graph verified: minimatch 11.0.11 only; tar absent');
+          NODE
+      - name: Wait for this platform's exact candidate artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          sha="$(gh api repos/kavianpcx/linksunder/actions/runs/47922294001 --jq '.head_sha')"
+          test "$sha" = cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          for attempt in $(seq 1 60); do
+            info="$(gh api repos/kavianpcx/linksunder/actions/runs/47922294001/jobs --jq ".jobs[] | select(.name == \"package ($TARGET_OS)\") | [.status,.conclusion] | @tsv")"
+            read -r status outcome <<< "$info"
+            if [[ "$status" == completed ]]; then
+              test "$outcome" = success
+              exit
+            fi
+            sleep 20
+          done
+          echo "The pinned candidate package job did not finish in time"; exit 1
+      - name: Download the exact candidate package via GitHub CLI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 47922294001 --repo kavianpcx/linksunder --name LinkSunder-${{ matrix.os }} --dir release
+      - name: Extract the Windows portable package to inspect its ASAR
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -LiteralPath 'release/LinkSunder-0.5.3-Windows-x64.zip' -DestinationPath smoke-unpacked
+      - name: Extract the Debian package to inspect its ASAR
+        if: runner.os == 'Linux'
+        run: dpkg-deb -x release/LinkSunder-0.5.3-Linux-amd64.deb smoke-unpacked
+      - name: Inspect packaged runtime dependencies and confirm manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          asar="$(find smoke-unpacked -name app.asar -print -quit)"
+          test -f "$asar"
+          npx --no-install asar list "$asar" | tr '\\' '/' > "$RUNNER_TEMP/linksunder-asar-entries.txt"
+          if grep -Eq '(^|/)node_modules/tar(/|$)' "$RUNNER_TEMP/linksunder-asar-entries.txt" || find smoke-unpacked -type d -path '*/node_modules/tar' -print -quit | grep -q .; then
+            echo "Unexpected tar module in packaged runtime"; exit 1
+          fi
+          echo "Packaged ASAR and unpacked directories: no tar module found"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node scripts/write-update-metadata.mjs verify windows
+          else
+            node scripts/write-update-metadata.mjs verify linux
+          fi
+      - run: npx playwright install chromium
+      - if: runner.os == 'Linux'
+        run: |
+          npx playwright install-deps chromium
+          sudo apt-get update && sudo apt-get install --yes openbox
+      - name: Use the latest published version as the starting point in this isolated fixture
+        shell: bash
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs');
+          const file = 'scripts/test-update-integration.mjs';
+          const source = fs.readFileSync(file, 'utf8');
+          const previous = "const oldVersion = '0.5.1';";
+          if (!source.includes(previous)) throw new Error('Unexpected baseline in the pinned source');
+          fs.writeFileSync(file, source.replace(previous, "const oldVersion = '0.5.2';"));
+          NODE
+      - name: Upgrade installed Windows release through localhost
+        if: runner.os == 'Windows'
+        run: npm run test:update-integration
+      - name: Upgrade installed Linux AppImage through localhost
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum bash -c 'openbox --sm-disable & sleep 1; npm run test:update-integration'
