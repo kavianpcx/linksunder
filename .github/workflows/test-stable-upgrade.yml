@@ -61,12 +61,11 @@ jobs:
             sleep 20
           done
           echo "The pinned candidate package run did not finish in time"; exit 1
-      - uses: actions/download-artifact@v4
-        with:
-          name: LinkSunder-${{ matrix.os }}
-          path: release
-          run-id: 47922294001
-          github-token: ${{ github.token }}
+      - name: Download the exact candidate package via GitHub CLI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 47922294001 --repo kavianpcx/linksunder --name LinkSunder-${{ matrix.os }} --dir release
       - name: Extract the Windows portable package to inspect its ASAR
         if: runner.os == 'Windows'
         shell: pwsh
