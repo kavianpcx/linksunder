@@ -1,0 +1,108 @@
+name: LinkSunder current packaged UI Persian-locale smoke
+on:
+  push:
+    branches: ['test/linksunder-current-locale-smoke']
+    paths: ['.github/workflows/test-current-locale-smoke.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  locale-smoke:
+    name: Open local packaged UI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 473e5c1c26c47d9f869ee6390766675562841a28
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 473e5c1c26c47d9f869ee6390766675562841a28
+        shell: bash
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install only the matching Playwright test driver without lifecycle scripts
+        shell: bash
+        run: npm ci --ignore-scripts
+      - name: Download exact successful main packaging artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/kavianpcx/linksunder/actions/runs/47931767252 | jq -e '.head_sha == "473e5c1c26c47d9f869ee6390766675562841a28" and .head_branch == "main" and .conclusion == "success"'
+          gh run download 47931767252 --repo kavianpcx/linksunder --name LinkSunder-${{ matrix.os }} --dir candidate
+      - name: Extract the Windows portable package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath 'candidate/LinkSunder-0.5.3-Windows-x64.zip' -DestinationPath unpacked
+          $app = Get-ChildItem unpacked -File -Recurse -Filter LinkSunder.exe
+          if (@($app).Count -ne 1) { throw 'Expected exactly one packaged LinkSunder.exe' }
+          "LINKSUNDER_SMOKE_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+      - name: Extract the Debian package and prepare Persian locale
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dpkg-deb -x candidate/LinkSunder-0.5.3-Linux-amd64.deb unpacked
+          app="$(find "$PWD/unpacked" -type f -name linksunder -perm /u+x -print -quit)"
+          test -x "$app"
+          sudo locale-gen fa_IR.UTF-8
+          locale -a | grep -qi '^fa_IR\.utf8$'
+          echo "LINKSUNDER_SMOKE_EXE=$app" >> "$GITHUB_ENV"
+      - name: Prepare local-only smoke fixture
+        shell: bash
+        run: |
+          cat > qa-current-locale.mjs <<'NODE'
+          import assert from 'node:assert/strict';
+          import { mkdtemp, rm } from 'node:fs/promises';
+          import { tmpdir } from 'node:os';
+          import path from 'node:path';
+          import { _electron } from 'playwright';
+          const data = await mkdtemp(path.join(tmpdir(), 'linksunder-locale-smoke-'));
+          const extra = process.platform === 'linux' ? { LANG:'fa_IR.UTF-8', LC_ALL:'fa_IR.UTF-8', LANGUAGE:'fa_IR:fa' } : {};
+          let app;
+          try {
+            app = await _electron.launch({
+              executablePath: process.env.LINKSUNDER_SMOKE_EXE,
+              args: ['--lang=fa-IR', '--disable-background-networking'],
+              env: { ...process.env, ...extra, LINKSUNDER_DESKTOP_DATA: data },
+              timeout: 45000,
+            });
+            const page = await app.firstWindow({ timeout: 45000 });
+            const allowed = new Set(['localhost', '127.0.0.1', '[::1]']);
+            assert.ok(allowed.has(new URL(page.url()).hostname), 'Electron must open its own loopback UI');
+            await page.context().route('**/*', route => {
+              const url = new URL(route.request().url());
+              return !['http:', 'https:'].includes(url.protocol) || allowed.has(url.hostname) ? route.continue() : route.abort();
+            });
+            await page.getByRole('heading', { name: 'Build for the unexpected.' }).waitFor();
+            await page.getByRole('toolbar', { name: 'Window controls' }).waitFor();
+            await page.getByRole('button', { name: 'Settings', exact: true }).click();
+            await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+            await page.getByRole('combobox', { name: 'Appearance' }).click();
+            await page.getByRole('option', { name: 'Light', exact: true }).click();
+            assert.equal(await page.evaluate(() => localStorage.getItem('theme')), 'light');
+            await page.getByRole('button', { name: 'New test', exact: true }).click();
+            const field = page.getByLabel('Scenario name');
+            const value = 'پروژهٔ فارسی – آزمون ۱۲۳';
+            await field.fill(value);
+            assert.equal(await field.inputValue(), value);
+            const locale = await page.evaluate(() => navigator.language);
+            console.log('Packaged local UI verified with requested fa-IR (navigator.language=' + locale + '): English UI, native window controls, settings, and Persian Unicode entry. No health check or scan was started.');
+          } finally {
+            await app?.close().catch(() => {});
+            assert.ok(path.basename(data).startsWith('linksunder-locale-smoke-'));
+            await rm(data, { force: true, recursive: true, maxRetries: 10, retryDelay: 500 });
+          }
+          NODE
+      - name: Launch the existing Windows desktop package locally
+        if: runner.os == 'Windows'
+        run: node qa-current-locale.mjs
+      - name: Launch the existing Debian package locally with Xvfb
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum node qa-current-locale.mjs
