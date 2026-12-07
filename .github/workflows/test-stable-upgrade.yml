@@ -45,22 +45,24 @@ jobs:
           assert.deepEqual([...versions], ['11.0.11']);
           console.log('Production graph verified: minimatch 11.0.11 only; tar absent');
           NODE
-      - name: Wait for the checked candidate desktop build
+      - name: Wait for this platform's exact candidate artifact
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_OS: ${{ matrix.os }}
         run: |
-          for attempt in $(seq 1 36); do
-            info="$(gh api repos/kavianpcx/linksunder/actions/runs/47922294001 --jq '[.head_sha,.status,.conclusion] | @tsv')"
-            read -r sha status outcome <<< "$info"
-            test "$sha" = cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          sha="$(gh api repos/kavianpcx/linksunder/actions/runs/47922294001 --jq '.head_sha')"
+          test "$sha" = cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          for attempt in $(seq 1 60); do
+            info="$(gh api repos/kavianpcx/linksunder/actions/runs/47922294001/jobs --jq ".jobs[] | select(.name == \"package ($TARGET_OS)\") | [.status,.conclusion] | @tsv")"
+            read -r status outcome <<< "$info"
             if [[ "$status" == completed ]]; then
               test "$outcome" = success
               exit
             fi
             sleep 20
           done
-          echo "The pinned candidate package run did not finish in time"; exit 1
+          echo "The pinned candidate package job did not finish in time"; exit 1
       - name: Download the exact candidate package via GitHub CLI
         shell: bash
         env:
