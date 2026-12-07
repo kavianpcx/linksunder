@@ -1,0 +1,57 @@
+name: Verify LinkSunder older Windows update path (no publishing)
+on:
+  push:
+    branches: ['test/linksunder-053-stable-upgrade']
+    paths: ['.github/workflows/test-older-windows-upgrade.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  older-windows-upgrade:
+    name: Older Windows upgrade v0.5.1 to v0.5.3
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cb85179dd6f3af1caf2bd068b2a1a675409d394c
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = cb85179dd6f3af1caf2bd068b2a1a675409d394c
+        shell: bash
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: Download the exact candidate already tested on stable Windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/kavianpcx/linksunder/actions/runs/47924117181 --jq '.head_sha')" = e092a49d6dd60a4453a39cdcaecd4beddb5edbbc
+          test "$(gh api repos/kavianpcx/linksunder/actions/runs/47924117181/jobs --jq '.jobs[] | select(.name == "Stable upgrade from v0.5.2 (windows-latest)") | .conclusion')" = success
+          gh run download 47924117181 --repo kavianpcx/linksunder --name LinkSunder-tested-windows-latest --dir release
+      - run: node scripts/write-update-metadata.mjs verify windows
+      - name: Keep v0.5.1 and use exact-path diagnostics in the isolated fixture
+        shell: bash
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs');
+          const file = 'scripts/test-update-integration.mjs';
+          let source = fs.readFileSync(file, 'utf8');
+          const previous = "const oldVersion = '0.5.1';";
+          if (!source.includes(previous)) throw new Error('Unexpected baseline in the pinned source');
+          const lines = source.split('\n');
+          const query = lines.findIndex(line => line.includes('Get-CimInstance -ClassName Win32_Process'));
+          const output = lines.findIndex(line => line.includes('Select-Object ProcessId, ExecutablePath, CommandLine'));
+          if (query < 0 || output < 0) throw new Error('Unexpected Windows diagnostic in the pinned source');
+          lines[query] = '    ' + JSON.stringify("$expected = Join-Path $install 'LinkSunder.exe'; $processes = @(Get-Process -Name LinkSunder -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $expected })") + ',';
+          lines[output] = '    ' + JSON.stringify("$processes | Select-Object @{n='ProcessId';e={$_.Id}}, @{n='ExecutablePath';e={$_.Path}} | ConvertTo-Json -Compress") + ',';
+          const stop = lines.findIndex(line => line.includes('Stop-Process -Id $item.ProcessId'));
+          if (stop < 0) throw new Error('Unexpected Windows cleanup in the pinned source');
+          lines[stop] = lines[stop].replace('$item.ProcessId', '$item.Id');
+          fs.writeFileSync(file, lines.join('\n'));
+          NODE
+      - name: Install and relaunch published v0.5.1 through localhost as v0.5.3
+        run: npm run test:update-integration
