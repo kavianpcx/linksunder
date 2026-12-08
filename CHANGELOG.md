@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4
+
+- Made the floating update controls smaller and moved them below the title bar without changing download behavior.
+
 ## 0.5.3
 
 - Updated the runtime `minimatch` dependency to 11.0.11.

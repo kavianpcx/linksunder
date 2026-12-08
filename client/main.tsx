@@ -1586,13 +1586,13 @@ function App() {
               </section>
             </>
           )}
-          {window.linksunderDesktop && view !== 'settings' && updateState?.supported && !updatePanelDismissed && ['downloading', 'paused', 'ready'].includes(updateState.status) && <aside className="update-toast" aria-label="Software update">
+          {window.linksunderDesktop && view !== 'settings' && updateState?.supported && !updatePanelDismissed && ['downloading', 'paused', 'ready'].includes(updateState.status) && <section className="update-toast" aria-label="Software update">
             <div className="update-toast-head">
               <div><strong>{updateState.status === 'ready' ? 'Update ready' : updateState.status === 'paused' ? 'Update paused' : 'Downloading update'}</strong><span>{updateState.latestVersion ? `Version ${updateState.latestVersion}` : 'LinkSunder'}</span></div>
               <button type="button" className="update-details-toggle" aria-expanded={updateToastExpanded} aria-controls="update-toast-details" onClick={() => setUpdateToastExpanded((expanded) => !expanded)}>{updateToastExpanded ? 'Hide details' : 'Details'}</button>
             </div>
             {(updateState.status === 'downloading' || updateState.status === 'paused') && <>
-              <p role="status">{updateState.status === 'paused' ? 'Paused · ' : ''}{updateState.progress ? `${updateState.progress.percent.toFixed(1)}% · ${formatUpdateProgress(updateState.progress)}` : 'Preparing update…'}</p>
+              <p role="status" dir="auto">{updateState.status === 'paused' ? 'Paused · ' : ''}{updateState.progress ? `${updateState.progress.percent.toFixed(1)}% · ${formatUpdateProgress(updateState.progress)}` : 'Preparing update…'}</p>
               <progress aria-label="Update download progress" max={100} value={updateState.progress?.total ? updateState.progress.percent : undefined} />
               <div className="update-toast-actions">
                 {updateState.status === 'downloading' && <button type="button" className="secondary" onClick={() => void pauseUpdateDownload()} disabled={updateState.pauseRequested || updateState.cancelRequested}><Pause size={14} />Pause</button>}
@@ -1606,7 +1606,7 @@ function App() {
               {updateState.releaseNotes && <details><summary>Release notes</summary><pre>{updateState.releaseNotes}</pre></details>}
               <p>Files are checked against the SHA-512 value in the official release metadata before installation.</p>
             </div>}
-          </aside>}
+          </section>}
           <footer>
             <span>
               LinkSunder <span className="muted">/</span> A small lab for a stronger web.

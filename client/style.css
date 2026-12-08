@@ -2018,26 +2018,32 @@ dd {
 .update-toast {
   position: fixed;
   z-index: 30;
-  right: 20px;
-  bottom: 18px;
-  width: min(292px, calc(100vw - 32px));
+  inset-block-start: 52px;
+  inset-inline-end: 14px;
+  inline-size: min(230px, calc(100vw - 28px));
+  max-block-size: calc(100vh - 66px);
+  max-block-size: calc(100dvh - 66px);
+  overflow: auto;
+  overscroll-behavior: contain;
   display: grid;
-  gap: 7px;
-  padding: 11px;
+  gap: 5px;
+  padding: 8px;
   border: 1px solid var(--accent);
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--panel);
-  box-shadow: 0 14px 48px #0006;
+  box-shadow: 0 8px 26px #0005;
 }
-.update-toast-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; }
-.update-toast-head > div { display: grid; gap: 3px; min-width: 0; }
+.update-toast-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; }
+.update-toast-head > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .update-toast-head span, .update-toast p { margin: 0; color: var(--muted); font-size: 10px; }
+.update-toast p { overflow-wrap: anywhere; }
 .update-toast-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.update-toast .update-details-toggle { flex: 0 0 auto; min-height: 28px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: var(--input); font-size: 10px; }
-.update-toast > progress { width: 100%; height: 7px; accent-color: var(--accent); }
-.update-toast .buttons { gap: 6px; }
-.update-toast-actions { display: flex; gap: 6px; }
-.update-toast-actions .secondary { min-height: 30px; flex: 1; justify-content: center; padding: 5px 7px; font-size: 10px; }
+.update-toast .update-details-toggle { flex: 0 0 auto; min-height: 28px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: var(--input); font-size: 10px; }
+.update-toast > progress { inline-size: 100%; block-size: 6px; accent-color: var(--accent); }
+.update-toast .buttons, .update-toast-actions { gap: 5px; }
+.update-toast-actions { display: flex; flex-wrap: wrap; }
+.update-toast-actions .secondary { min-height: 28px; flex: 1 1 auto; justify-content: center; padding: 4px 6px; font-size: 10px; }
+.update-toast button:focus-visible { outline-offset: -2px; }
 .update-toast-details { display: grid; gap: 6px; padding-top: 7px; border-top: 1px solid var(--line); }
 .update-toast-details p, .update-toast-details summary { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .update-toast-details pre { max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 10px; }
