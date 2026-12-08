@@ -40,7 +40,7 @@ jobs:
           node --input-type=commonjs - <<'NODE'
           const fs = require('node:fs');
           const file = 'scripts/test-update-integration.mjs';
-          let source = fs.readFileSync(file, 'utf8');
+          let source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
           const previous = "const oldVersion = '0.5.1';";
           if (!source.includes(previous)) throw new Error('Unexpected baseline');
           source = source.replace(previous, "const oldVersion = '0.5.3';");
