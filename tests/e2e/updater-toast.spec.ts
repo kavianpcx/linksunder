@@ -29,7 +29,7 @@ for (const screen of [
         notify?.(state);
         return state;
       };
-      window.linksunderDesktop = {
+      const bridge = {
         isMaximized: async () => false,
         onWindowState: () => () => {},
         getUpdateState: async () => state,
@@ -40,7 +40,8 @@ for (const screen of [
         pauseUpdateDownload: async () => update({ status: 'paused', resumeVerified: true }),
         downloadUpdate: async () => update({ status: 'downloading' }),
         cancelUpdateDownload: async () => update({ status: 'cancelled' }),
-      } as NonNullable<typeof window.linksunderDesktop>;
+      };
+      Object.defineProperty(window, 'linksunderDesktop', { configurable: true, value: bridge });
       const setDirection = () => { document.documentElement.dir = direction; };
       if (document.documentElement) setDirection();
       else document.addEventListener('DOMContentLoaded', setDirection, { once: true });
@@ -72,7 +73,8 @@ for (const screen of [
     await expect(panel.getByText('یادداشت نسخه / Release notes', { exact: false })).toBeVisible();
     const expanded = await panel.boundingBox();
     expect(expanded).not.toBeNull();
-    expect(expanded!.y + expanded!.height).toBeLessThanOrEqual(screen.height - 14);
+    if (!expanded) throw new Error('Missing expanded update panel');
+    expect(expanded.y + expanded.height).toBeLessThanOrEqual(screen.height - 14);
     await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(panel).toBeHidden();
   });
