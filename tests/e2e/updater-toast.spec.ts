@@ -59,8 +59,11 @@ for (const screen of [
     expect(bounds.y).toBeGreaterThanOrEqual(36);
     expect(bounds.y).toBeLessThan(72);
     expect(bounds.y + bounds.height).toBeLessThan(screen.height / 2);
-    expect(screen.direction === 'rtl' ? bounds.x : screen.width - bounds.x - bounds.width)
-      .toBeCloseTo(14, 0);
+    const endGap = screen.direction === 'rtl' ? bounds.x : screen.width - bounds.x - bounds.width;
+    // Chromium can reserve a scrollbar gutter outside the fixed positioning area.
+    expect(endGap).toBeGreaterThanOrEqual(13);
+    expect(endGap).toBeLessThanOrEqual(30);
+    expect(await panel.evaluate((element) => getComputedStyle(element).insetInlineEnd)).toBe('14px');
     await page.screenshot({ path: testInfo.outputPath('compact-updater.png') });
 
     await panel.getByRole('button', { name: 'Pause', exact: true }).click();
