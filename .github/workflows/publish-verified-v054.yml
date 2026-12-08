@@ -1,0 +1,122 @@
+name: Publish verified LinkSunder 0.5.4
+on:
+  push:
+    branches: ['publish/linksunder-v0.5.4']
+    paths: ['.github/workflows/publish-verified-v054.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: linksunder-v054-publication
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CANDIDATE: 'abe1ba91b44904067d166eee1eedda5853bd0372'
+      TESTED: 'c30f685ecad0907ca67a4503ceb1d4e57d19ac46'
+      STOCK_CI: '48062704450'
+      WINDOWS_PACKAGE_RUN: '48062703987'
+      VISUAL_LINUX_RUN: '48062726535'
+      VISUAL_LINUX_HEAD: 'fa188ff99966670eaa565f87f3d2490b3d683c56'
+      WINDOWS_PARITY_RUN: '48065277583'
+      WINDOWS_PARITY_HEAD: '66722408fff5e809056a0e8727c4981b270ce664'
+      TAG: v0.5.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'abe1ba91b44904067d166eee1eedda5853bd0372'
+          persist-credentials: false
+      - name: Require exact tested source and successful main CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(node -p 'require("./package.json").version')" = 0.5.4
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/git/commits/$TESTED" --jq .tree.sha)" = "$(git rev-parse HEAD^{tree})"
+          gate() {
+            gh api "repos/$repo/actions/runs/$1" | jq -e --arg sha "$2" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          }
+          gate "$STOCK_CI" "$TESTED"
+          gate "$WINDOWS_PACKAGE_RUN" "$TESTED"
+          gate "$WINDOWS_PARITY_RUN" "$WINDOWS_PARITY_HEAD"
+          gh api "repos/$repo/actions/runs/$VISUAL_LINUX_RUN" | jq -e --arg sha "$VISUAL_LINUX_HEAD" '.head_sha == $sha and .status == "completed"'
+          gh api "repos/$repo/actions/runs/$VISUAL_LINUX_RUN/jobs?per_page=100" | jq -e 'any(.jobs[]; .id == 147464714725 and .conclusion == "success") and any(.jobs[]; .id == 147464715114 and .conclusion == "success")'
+          gh api "repos/$repo/actions/runs/$WINDOWS_PARITY_RUN/jobs?per_page=100" | jq -e 'any(.jobs[]; .id == 147473591941 and .conclusion == "success")'
+          for attempt in {1..30}; do
+            result=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&event=push" | jq -r --arg sha "$CANDIDATE" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main")] | first | if .status == "completed" then .conclusion else "pending" end')
+            case "$result" in
+              success) exit 0 ;;
+              pending) sleep 20 ;;
+              *) echo "Main CI concluded $result"; exit 1 ;;
+            esac
+          done
+          echo 'Timed out waiting for main CI'; exit 1
+      - name: Retrieve and hash the exact tested artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence pub
+          download() {
+            local id="$1" name="$2" expected="$3" run="$4" revision="$5" zip="evidence/$2.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg name "$name" --arg digest "sha256:$expected" --argjson run "$run" --arg revision "$revision" '.name == $name and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $revision and (.expired | not)'
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            printf '%s  %s\n' "$expected" "$zip" | sha256sum --check
+            unzip -tq "$zip"
+            mkdir -p "evidence/$name"
+            unzip -q "$zip" -d "evidence/$name"
+          }
+          download 16169966056 LinkSunder-windows-latest 5ed752a5f3b5f045b26462542854b45d7610fa3f4f7ca2c396405f13a9811f13 "$WINDOWS_PACKAGE_RUN" "$TESTED"
+          download 16169260716 LinkSunder-v054-tested-ubuntu-latest 3db0ee5a00429bc0c31a03fb9c3e9e72c4378543b9004588d991530d03447603 "$VISUAL_LINUX_RUN" "$VISUAL_LINUX_HEAD"
+          assets=(latest.yml latest-linux.yml LinkSunder-0.5.4-Linux-amd64.deb LinkSunder-0.5.4-Linux-x86_64.AppImage LinkSunder-0.5.4-Windows-x64.exe LinkSunder-0.5.4-Windows-x64.exe.blockmap LinkSunder-0.5.4-Windows-x64.zip)
+          for name in "${assets[@]}"; do
+            mapfile -t hits < <(find evidence -type f -name "$name")
+            test "${#hits[@]}" -eq 1
+            test -s "${hits[0]}"
+            cp -- "${hits[0]}" "pub/$name"
+          done
+          (cd pub && sha256sum "${assets[@]}" > SHA256SUMS.txt)
+      - name: Validate updater metadata without publish credentials
+        run: |
+          node scripts/write-update-metadata.mjs verify windows pub
+          node scripts/write-update-metadata.mjs verify linux pub
+          (cd pub && sha256sum --check SHA256SUMS.txt)
+      - name: Draft, verify and publish as the next stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v0.5.3
+          gh api "repos/$repo/git/matching-refs/tags/$TAG" | jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
+          gh api --paginate "repos/$repo/releases?per_page=100" | jq -es --arg tag "$TAG" 'add | all(.[]; .tag_name != $tag)'
+          cat > notes.md <<'NOTES'
+          LinkSunder 0.5.4 makes the in-app update progress panel smaller and moves it just below the window title bar. Download percentage, remaining size, pause, resume, and cancel stay within easy reach.
+          
+          Tested the update panel in normal and narrow layouts, including right-to-left direction. Verified Windows Setup and Linux AppImage upgrades from 0.5.3 using the exact packages and update metadata in isolated local fixtures. Setup EXE and AppImage users can use the built-in updater; the Windows ZIP and Debian package are manual downloads.
+          
+          Verify downloads against `SHA256SUMS.txt`.
+          NOTES
+          gh release create "$TAG" pub/* --repo "$repo" --target "$CANDIDATE" --draft --latest=false --title 'LinkSunder 0.5.4' --notes-file notes.md
+          gh release view "$TAG" --repo "$repo" --json databaseId,isDraft,isPrerelease,targetCommitish > draft.json
+          jq -e --arg sha "$CANDIDATE" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' draft.json
+          release_id=$(jq -er .databaseId draft.json)
+          gh api "repos/$repo/releases/$release_id/assets?per_page=100" > assets.json
+          jq -e 'length == 8' assets.json
+          for file in pub/*; do
+            name=$(basename "$file")
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+            jq -e --arg name "$name" --arg digest "$digest" 'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' assets.json
+          done
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v0.5.3
+          gh release edit "$TAG" --repo "$repo" --draft=false --latest
+          gh api "repos/$repo/releases/latest" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft | not) and (.prerelease | not) and (.assets | length == 8)'
+          test "$(gh api "repos/$repo/commits/$TAG" --jq .sha)" = "$CANDIDATE"
