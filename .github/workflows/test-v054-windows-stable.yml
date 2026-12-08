@@ -1,0 +1,63 @@
+name: Verify current Windows LinkSunder update using standard artifact (no publishing)
+on:
+  push:
+    branches: ['test/linksunder-v054-updater-qa']
+    paths: ['.github/workflows/test-v054-windows-stable.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    name: Stable Windows 0.5.3 to 0.5.4 installer manifest and relaunch
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c30f685ecad0907ca67a4503ceb1d4e57d19ac46
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = c30f685ecad0907ca67a4503ceb1d4e57d19ac46
+        shell: bash
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: Fetch exact Windows package already verified by Desktop CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/kavianpcx/linksunder/actions/runs/48062703987 --jq '.head_sha')" = c30f685ecad0907ca67a4503ceb1d4e57d19ac46
+          test "$(gh api repos/kavianpcx/linksunder/actions/runs/48062703987/jobs --jq '.jobs[] | select(.name == "package (windows-latest)") | .conclusion')" = success
+          gh api repos/kavianpcx/linksunder/actions/artifacts/16169966056 --jq '.digest' | grep -Fx sha256:5ed752a5f3b5f045b26462542854b45d7610fa3f4f7ca2c396405f13a9811f13
+          gh run download 48062703987 --repo kavianpcx/linksunder --name LinkSunder-windows-latest --dir release
+      - run: node scripts/write-update-metadata.mjs verify windows
+      - name: Prepare bounded, exact-path relaunch observation in the local fixture
+        shell: bash
+        run: |
+          node --input-type=commonjs - <<'NODE'
+          const fs = require('node:fs');
+          const file = 'scripts/test-update-integration.mjs';
+          let source = fs.readFileSync(file, 'utf8');
+          const previous = "const oldVersion = '0.5.1';";
+          if (!source.includes(previous)) throw new Error('Unexpected baseline');
+          source = source.replace(previous, "const oldVersion = '0.5.3';");
+          const lines = source.split('\n');
+          const query = lines.findIndex(line => line.includes('Get-CimInstance -ClassName Win32_Process'));
+          const output = lines.findIndex(line => line.includes('Select-Object ProcessId, ExecutablePath, CommandLine'));
+          const stop = lines.findIndex(line => line.includes('Stop-Process -Id $item.ProcessId'));
+          if (query < 0 || output < 0 || stop < 0) throw new Error('Unknown Windows diagnostics');
+          lines[query] = '    ' + JSON.stringify("$expected = Join-Path $install 'LinkSunder.exe'; $processes = @(Get-Process -Name LinkSunder -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $expected })") + ',';
+          lines[output] = '    ' + JSON.stringify("$processes | Select-Object @{n='ProcessId';e={$_.Id}}, @{n='ExecutablePath';e={$_.Path}} | ConvertTo-Json -Compress") + ',';
+          lines[stop] = lines[stop].replace('$item.ProcessId', '$item.Id');
+          source = lines.join('\n')
+            .replace("spawnSync('powershell.exe',", "spawnSync('pwsh.exe',")
+            .replace("    timeout: 10000,\n    maxBuffer:", "    timeout: 25000,\n    maxBuffer:")
+            .replace("      () => windowsInstalledProcesses(),\n      (items) => items.length > 0,\n      30000,", "      () => { try { return windowsInstalledProcesses(); } catch (error) { if (error.code !== 'ETIMEDOUT') throw error; console.warn('Exact-path query timed out, retrying within the 90-second relaunch observation'); return []; } },\n      (items) => items.length > 0,\n      90000,");
+          if (!source.includes("spawnSync('pwsh.exe'") || !source.includes("Exact-path query timed out")) throw new Error('Could not configure bounded observer');
+          fs.writeFileSync(file, source);
+          NODE
+      - name: Verify published 0.5.3 to tested 0.5.4 through localhost
+        run: npm run test:update-integration
